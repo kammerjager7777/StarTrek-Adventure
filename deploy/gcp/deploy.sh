@@ -112,6 +112,13 @@ fi
 if [[ -n "${VOICE_RATE_LIMIT_PER_MIN:-}" ]]; then
   DEPLOY_ENV="${DEPLOY_ENV}|VOICE_RATE_LIMIT_PER_MIN=${VOICE_RATE_LIMIT_PER_MIN}"
 fi
+# Global limits count per instance, so the real total also depends on --max-instances.
+if [[ -n "${XAI_GLOBAL_LIMIT_PER_MIN:-}" ]]; then
+  DEPLOY_ENV="${DEPLOY_ENV}|XAI_GLOBAL_LIMIT_PER_MIN=${XAI_GLOBAL_LIMIT_PER_MIN}"
+fi
+if [[ -n "${VOICE_GLOBAL_LIMIT_PER_MIN:-}" ]]; then
+  DEPLOY_ENV="${DEPLOY_ENV}|VOICE_GLOBAL_LIMIT_PER_MIN=${VOICE_GLOBAL_LIMIT_PER_MIN}"
+fi
 if [[ -n "${APP_ORIGIN:-}" ]]; then
   DEPLOY_ENV="${DEPLOY_ENV}|APP_ORIGIN=${APP_ORIGIN}"
 fi

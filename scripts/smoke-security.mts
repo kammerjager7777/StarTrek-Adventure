@@ -486,6 +486,130 @@ async function xaiChecks(base: string, calls: () => number): Promise<void> {
   assert(games.status === 200, "routes that do not call xAI are not limited");
 }
 
+const CREW = [1, 2, 3, 4, 5].map((n) => `security-smoke-cap${n}@example.com`);
+
+/** Send requests one after another and return their statuses. */
+async function sendAs(
+  base: string,
+  email: string,
+  times: number,
+  route: string,
+  method = "POST"
+): Promise<number[]> {
+  const headers = { Cookie: `sta_session=${encodeSession(email)}` };
+  const statuses: number[] = [];
+  for (let i = 0; i < times; i++) {
+    const res = await fetch(base + route, { method, headers });
+    await res.arrayBuffer();
+    statuses.push(res.status);
+  }
+  return statuses;
+}
+
+const only = (statuses: number[], status: number) =>
+  statuses.every((s) => s === status);
+
+async function assertBusy(base: string, email: string, route: string, method: string) {
+  const res = await fetch(base + route, {
+    method,
+    headers: { Cookie: `sta_session=${encodeSession(email)}` },
+  });
+  const body = (await res.json()) as { error?: string; reason?: string };
+  const wait = Number(res.headers.get("retry-after"));
+  assert(
+    res.status === 429 &&
+      wait >= 1 &&
+      wait <= 60 &&
+      body.error === "The bridge computer is busy. Try again shortly." &&
+      !body.reason,
+    `${route} over the global limit gives a friendly 429 with Retry-After`
+  );
+}
+
+/** One fast player's minute: six turns, each narrated and with crew lines. */
+async function playMinute(base: string, email: string): Promise<number[]> {
+  const narrationChunks = Math.ceil(1600 / 420);
+  const crewChunks = 2 * Math.ceil(300 / 360);
+  const statuses = [
+    ...(await sendAs(base, email, 1, "/api/ai/status", "GET")),
+    ...(await sendAs(base, email, 1, "/api/profiles/none/continue")),
+    ...(await sendAs(base, email, 1, "/api/games")),
+    ...(await sendAs(base, email, 1, "/api/games/none/crew/portraits")),
+  ];
+  for (let turn = 0; turn < 6; turn++) {
+    statuses.push(
+      ...(await sendAs(base, email, 1, "/api/games/none/action")),
+      ...(await sendAs(base, email, narrationChunks + crewChunks, VOICE_POST))
+    );
+  }
+  statuses.push(
+    ...(await sendAs(base, email, 2, "/api/games/none/crew/advice")),
+    ...(await sendAs(base, email, 2, VOICE_POST))
+  );
+  return statuses;
+}
+
+async function normalPlayChecks(base: string): Promise<void> {
+  const one = await playMinute(base, CREW[0]);
+  assert(!one.includes(429), `one player's minute (${one.length} requests) is not limited`);
+  const rest = await Promise.all(CREW.slice(1).map((e) => playMinute(base, e)));
+  assert(!rest.flat().includes(429), "five players in the same minute are not limited");
+}
+
+async function globalXaiChecks(base: string, calls: () => number): Promise<void> {
+  const [a, b, c, d] = CREW;
+  const status = (email: string, times: number) =>
+    sendAs(base, email, times, "/api/ai/status", "GET");
+  const used = [
+    ...(await status(a, 50)),
+    ...(await status(b, 50)),
+    ...(await status(c, 20)),
+  ];
+  assert(only(used, 200), "three users share 120 AI requests");
+  await assertBusy(base, c, "/api/ai/status", "GET");
+  for (const route of XAI_POSTS) await assertBusy(base, d, route, "POST");
+  assert(calls() === 120, "requests over the global limit send nothing to xAI");
+  assert(
+    only(await sendAs(base, c, 5, VOICE_POST), 404),
+    "voice still works when the AI limit is reached"
+  );
+  assert(
+    only(await sendAs(base, c, 1, "/api/games", "GET"), 200),
+    "saved games still load when the AI limit is reached"
+  );
+}
+
+async function globalVoiceChecks(base: string): Promise<void> {
+  const [a, b, c] = CREW;
+  const used = (
+    await Promise.all([
+      sendAs(base, a, 200, VOICE_POST),
+      sendAs(base, b, 200, VOICE_POST),
+      sendAs(base, c, 80, VOICE_POST),
+    ])
+  ).flat();
+  assert(only(used, 404), "three users share 480 voice requests");
+  await assertBusy(base, c, VOICE_POST, "POST");
+  assert(
+    only(await sendAs(base, c, 60, "/api/ai/status", "GET"), 200),
+    "AI requests still work when the voice limit is reached"
+  );
+}
+
+async function globalEnvChecks(base: string): Promise<void> {
+  const [a, b] = CREW;
+  const action = "/api/games/none/action";
+  const statuses = [
+    ...(await sendAs(base, a, 4, action)),
+    ...(await sendAs(base, b, 2, action)),
+    ...(await sendAs(base, a, 2, VOICE_POST)),
+  ];
+  assert(
+    statuses.join() === "400,400,429,429,400,429,404,429",
+    "global limits can be set by env, and refused requests do not use them up"
+  );
+}
+
 try {
   await iapChecks();
   await Promise.all([
@@ -542,10 +666,34 @@ try {
       (base) => xaiChecks(base, calls)
     )
   );
-  await Promise.all([signInRun, xaiRun]);
+  const allowCrew = { ALLOWED_USERS: CREW.join() };
+  await Promise.all([
+    signInRun,
+    xaiRun,
+    // No AI key: new game and continue stop after the limiter.
+    withApp(allowCrew, normalPlayChecks),
+    withXaiStub((url, calls) =>
+      withApp(
+        { ...allowCrew, XAI_API_KEY: "local-stub", XAI_BASE_URL: url },
+        (base) => globalXaiChecks(base, calls)
+      )
+    ),
+    withApp(allowCrew, globalVoiceChecks),
+    withApp(
+      {
+        ...allowCrew,
+        XAI_RATE_LIMIT_PER_MIN: "2",
+        XAI_GLOBAL_LIMIT_PER_MIN: "3",
+        VOICE_GLOBAL_LIMIT_PER_MIN: "1",
+      },
+      globalEnvChecks
+    ),
+  ]);
 } finally {
   for (const child of running) child.kill();
-  await rm(userDataRoot(USER), { recursive: true, force: true });
+  for (const email of [USER, OTHER_USER, ...CREW]) {
+    await rm(userDataRoot(email), { recursive: true, force: true });
+  }
 }
 
 if (failed) {

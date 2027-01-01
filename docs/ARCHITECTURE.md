@@ -37,7 +37,7 @@ StarTrek-Adventure/
 
 ## Multi-user (email scoping)
 
-Identity comes from the signed **session cookie** set by Google Sign-In (production) or **dev fallbacks** (local only). Cloud IAP is used only when `TRUST_IAP_HEADER=1`, and then only through its signed assertion (`IAP_AUDIENCE`). Every game/profile API call and `/api/ai/status` requires a user; `/api/health` is public and never calls xAI. Routes that call xAI share a per-user limit of 60 requests per minute (`XAI_RATE_LIMIT_PER_MIN`); voice has its own limit of 240 (`VOICE_RATE_LIMIT_PER_MIN`). Saves and campaigns live under `data/users/{slug}/` and carry `ownerEmail`. Another account never sees or resumes foreign runs.
+Identity comes from the signed **session cookie** set by Google Sign-In (production) or **dev fallbacks** (local only). Cloud IAP is used only when `TRUST_IAP_HEADER=1`, and then only through its signed assertion (`IAP_AUDIENCE`). Every game/profile API call and `/api/ai/status` requires a user; `/api/health` is public and never calls xAI. Routes that call xAI share a per-user limit of 60 requests per minute (`XAI_RATE_LIMIT_PER_MIN`); voice has its own limit of 240 (`VOICE_RATE_LIMIT_PER_MIN`). Global limits cover all users together: 120 (`XAI_GLOBAL_LIMIT_PER_MIN`) and 480 for voice (`VOICE_GLOBAL_LIMIT_PER_MIN`). All counts are per server instance. Saves and campaigns live under `data/users/{slug}/` and carry `ownerEmail`. Another account never sees or resumes foreign runs.
 
 ## Runtime flow
 

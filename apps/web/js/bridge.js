@@ -549,6 +549,11 @@ async function api(path, options = {}) {
   return payload;
 }
 
+/** A request limit was reached: the AI link itself is fine, so never show it as down. */
+function isBusy(err) {
+  return err instanceof ApiError && err.status === 429;
+}
+
 let softErrorTimer = null;
 
 /** Non-fatal toast — does NOT wipe the active game. */
@@ -645,6 +650,10 @@ async function checkAiLink(force = false) {
     }
     return true;
   } catch (err) {
+    if (isBusy(err)) {
+      hideAiError();
+      return true;
+    }
     const reason =
       err instanceof ApiError
         ? err.message
@@ -1276,7 +1285,11 @@ async function fetchSpeechBlob(runId, body) {
   const tHeaders = performance.now();
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
-    throw new Error(payload.reason || payload.error || `TTS ${res.status}`);
+    throw new ApiError(
+      payload.reason || payload.error || `TTS ${res.status}`,
+      payload,
+      res.status
+    );
   }
   const serverTiming = {
     resolveMs: Number(res.headers.get("X-Voice-Ms-Resolve") || 0),
@@ -1523,6 +1536,7 @@ async function autoSpeakBeat(state) {
   } catch (err) {
     console.warn("Auto-voice failed:", err?.message || err);
     voiceLog("beat_error", { error: err?.message || String(err) });
+    if (isBusy(err) && token === voice.token) showSoftError(err.message);
   } finally {
     if (token === voice.token) {
       voice.speaking = false;
@@ -2426,6 +2440,7 @@ async function maybeRequestPortraits() {
     }
   } catch (err) {
     console.warn("Portrait generation failed:", err.message);
+    if (isBusy(err)) showSoftError(err.message);
     portraitsGenerating = false;
     portraitRequestFor = null;
     if (current?.state?.ship) {
@@ -2547,6 +2562,7 @@ async function initializeCrewAfterShipSelect(view) {
             }
           } catch (err) {
             console.warn("Crew portrait init failed:", err?.message || err);
+            if (isBusy(err)) showSoftError(err.message);
             portraitsGenerating = false;
             portraitRequestFor = null;
           }
@@ -4578,7 +4594,12 @@ async function newGame() {
     );
   } catch (err) {
     hideInitOverlay();
-    if (err instanceof ApiError) {
+    if (isBusy(err)) {
+      showSoftError(err.message);
+      if (!current && els.log) {
+        els.log.innerHTML = `<div class="log-entry current"><div class="who">System</div><div class="text">${escapeHtml(err.message)} Then click New Game.</div></div>`;
+      }
+    } else if (err instanceof ApiError) {
       showAiError(
         err.payload?.reason || err.message,
         err.payload?.detail || err.payload?.ai?.detail || ""
