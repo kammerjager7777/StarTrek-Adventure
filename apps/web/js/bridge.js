@@ -556,6 +556,12 @@ function isBusy(err) {
 
 let softErrorTimer = null;
 
+/** Lasting log message for when no game is open. */
+function showIdleMessage(text) {
+  if (current || !els.log) return;
+  els.log.innerHTML = `<div class="log-entry current"><div class="who">System</div><div class="text">${escapeHtml(text)}</div></div>`;
+}
+
 /** Non-fatal toast — does NOT wipe the active game. */
 function showSoftError(message, detail = "") {
   const text = detail ? `${message}\n\n${detail}` : message;
@@ -4596,9 +4602,7 @@ async function newGame() {
     hideInitOverlay();
     if (isBusy(err)) {
       showSoftError(err.message);
-      if (!current && els.log) {
-        els.log.innerHTML = `<div class="log-entry current"><div class="who">System</div><div class="text">${escapeHtml(err.message)} Then click New Game.</div></div>`;
-      }
+      showIdleMessage(`${err.message} Then click New Game.`);
     } else if (err instanceof ApiError) {
       showAiError(
         err.payload?.reason || err.message,
@@ -4628,6 +4632,7 @@ function sortByUpdatedDesc(a, b) {
 
 /** Reload should return to the live mission/campaign, not start a new captain. */
 async function resumeBestAvailable() {
+  let busy = false;
   const existing = getActiveRun();
   if (existing) {
     try {
@@ -4650,7 +4655,9 @@ async function resumeBestAvailable() {
     const pdata = await api("/profiles");
     const profiles = (pdata.profiles || []).slice().sort(sortByUpdatedDesc);
     if (profiles[0]?.id) {
-      if (await continueProfile(profiles[0].id)) return true;
+      const result = await continueProfile(profiles[0].id);
+      if (result === "busy") busy = true;
+      else if (result) return true;
     }
   } catch (err) {
     console.warn("[bridge] profile continue failed", err?.message || err);
@@ -4669,6 +4676,13 @@ async function resumeBestAvailable() {
     console.warn("[bridge] games resume failed", err?.message || err);
   }
 
+  if (busy) {
+    // The campaign is still there, so do not start a new game over it.
+    showIdleMessage(
+      "The bridge computer is busy. Your campaign is saved. Reload the page shortly, or open Campaign to continue."
+    );
+    return true;
+  }
   return false;
 }
 
@@ -5045,6 +5059,7 @@ async function openHistory(opts = {}) {
   els.historyModal.classList.remove("hidden");
 }
 
+/** True when continued, "busy" when a request limit was reached, else false. */
 async function continueProfile(profileId) {
   try {
     setActionBusy(true, "Loading campaign…");
@@ -5057,7 +5072,7 @@ async function continueProfile(profileId) {
     return true;
   } catch (err) {
     showSoftError(err?.message || "Failed to continue campaign");
-    return false;
+    return isBusy(err) ? "busy" : false;
   } finally {
     setActionBusy(false);
   }

@@ -10,6 +10,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { devNull } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Request as Req, Response as Res } from "express";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER = "security-smoke@example.com";
@@ -19,6 +20,9 @@ process.env.SESSION_SECRET = SECRET;
 
 const { encodeSession } = await import("../server/src/auth/session.ts");
 const { verifyIapAssertion } = await import("../server/src/auth/iap.ts");
+const { limitVoiceCalls, limitXaiCalls } = await import(
+  "../server/src/api/rateLimit.ts"
+);
 const { userDataRoot } = await import("../server/src/auth/userData.ts");
 
 let failed = 0;
@@ -526,34 +530,88 @@ async function assertBusy(base: string, email: string, route: string, method: st
   );
 }
 
-/** One fast player's minute: six turns, each narrated and with crew lines. */
-async function playMinute(base: string, email: string): Promise<number[]> {
-  const narrationChunks = Math.ceil(1600 / 420);
-  const crewChunks = 2 * Math.ceil(300 / 360);
-  const statuses = [
-    ...(await sendAs(base, email, 1, "/api/ai/status", "GET")),
-    ...(await sendAs(base, email, 1, "/api/profiles/none/continue")),
-    ...(await sendAs(base, email, 1, "/api/games")),
-    ...(await sendAs(base, email, 1, "/api/games/none/crew/portraits")),
+/**
+ * One fast player's minute: six turns, each narrated and with crew lines.
+ * Each step has the status its route gives once past sign-in and the limiter:
+ * there is no AI key (503), no such game (404), and no request body (400).
+ */
+async function playMinute(
+  base: string,
+  email: string
+): Promise<{ sent: number; wrong: string[] }> {
+  const voicePerTurn = Math.ceil(1600 / 420) + 2 * Math.ceil(300 / 360);
+  const turn: Array<[string, number, number]> = [
+    ["/api/games/none/action", 1, 400],
+    [VOICE_POST, voicePerTurn, 404],
   ];
-  for (let turn = 0; turn < 6; turn++) {
-    statuses.push(
-      ...(await sendAs(base, email, 1, "/api/games/none/action")),
-      ...(await sendAs(base, email, narrationChunks + crewChunks, VOICE_POST))
-    );
+  const steps: Array<[string, number, number]> = [
+    ["/api/ai/status", 1, 200],
+    ["/api/profiles/none/continue", 1, 503],
+    ["/api/games", 1, 503],
+    ["/api/games/none/crew/portraits", 1, 404],
+    ...Array.from({ length: 6 }, () => turn).flat(),
+    ["/api/games/none/crew/advice", 2, 400],
+    [VOICE_POST, 2, 404],
+  ];
+  let sent = 0;
+  const wrong: string[] = [];
+  for (const [route, times, expected] of steps) {
+    const method = route === "/api/ai/status" ? "GET" : "POST";
+    for (const status of await sendAs(base, email, times, route, method)) {
+      sent++;
+      if (status !== expected) wrong.push(`${route} ${status}, not ${expected}`);
+    }
   }
-  statuses.push(
-    ...(await sendAs(base, email, 2, "/api/games/none/crew/advice")),
-    ...(await sendAs(base, email, 2, VOICE_POST))
-  );
-  return statuses;
+  return { sent, wrong };
 }
 
 async function normalPlayChecks(base: string): Promise<void> {
   const one = await playMinute(base, CREW[0]);
-  assert(!one.includes(429), `one player's minute (${one.length} requests) is not limited`);
+  assert(
+    one.sent === 50 && !one.wrong.length,
+    `one player's minute (${one.sent} requests) gets past every limit ${one.wrong}`
+  );
   const rest = await Promise.all(CREW.slice(1).map((e) => playMinute(base, e)));
-  assert(!rest.flat().includes(429), "five players in the same minute are not limited");
+  const wrong = rest.flatMap((r) => r.wrong);
+  assert(!wrong.length, `five players in the same minute get past every limit ${wrong}`);
+}
+
+/** The global budgets empty and refill with the clock, without waiting. */
+function windowResetChecks(): void {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    for (const [name, limiter, cap] of [
+      ["AI", limitXaiCalls, 120],
+      ["voice", limitVoiceCalls, 480],
+    ] as const) {
+      const attempt = (email: string) => {
+        let status = 200;
+        const req = { user: { email } } as unknown as Req;
+        const res = {
+          setHeader() {},
+          status(code: number) {
+            status = code;
+            return this;
+          },
+          json() {},
+        } as unknown as Res;
+        limiter(req, res, () => {});
+        return status;
+      };
+      const fill = () =>
+        Array.from({ length: cap }, (_, i) => attempt(CREW[i % 4]));
+      assert(only(fill(), 200), `${name}: the global limit allows ${cap}`);
+      now += 59_999;
+      assert(attempt(CREW[4]) === 429, `${name}: still limited just before a minute`);
+      now += 1;
+      assert(only(fill(), 200), `${name}: the full limit is back after a minute`);
+      assert(attempt(CREW[4]) === 429, `${name}: and it applies again`);
+    }
+  } finally {
+    Date.now = realNow;
+  }
 }
 
 async function globalXaiChecks(base: string, calls: () => number): Promise<void> {
@@ -611,6 +669,7 @@ async function globalEnvChecks(base: string): Promise<void> {
 }
 
 try {
+  windowResetChecks();
   await iapChecks();
   await Promise.all([
     secretCheck({ NODE_ENV: "production", K_SERVICE: "", XAI_API_KEY: "local-stub" }),
