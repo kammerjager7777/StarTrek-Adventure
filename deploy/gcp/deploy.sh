@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Deploy Star Trek Adventure to Cloud Run (private — your Gmail only via IAP/IAM).
+# Deploy Star Trek Adventure to Cloud Run (app-level Google sign-in).
 # Usage:
 #   export PROJECT_ID=...
 #   export REGION=us-central1
-#   export ALLOWED_USER=you@gmail.com
+#   export ALLOWED_USERS='*'                      # or you@example.com,friend@example.com
+#   export ACCESS_CONTACT_EMAIL=you@example.com   # optional
 #   ./deploy/gcp/deploy.sh
 set -euo pipefail
 
@@ -14,7 +15,7 @@ PROJECT_ID="${PROJECT_ID:?Set PROJECT_ID}"
 REGION="${REGION:-us-central1}"
 SERVICE="${SERVICE:-sta-bridge}"
 REPO="${REPO:-sta}"
-ALLOWED_USER="${ALLOWED_USER:?Set ALLOWED_USER to your Gmail}"
+ALLOWED_USERS="${ALLOWED_USERS:-${ALLOWED_USER:?Set ALLOWED_USERS}}"
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}:latest"
 
 echo "==> Project=$PROJECT_ID Region=$REGION Service=$SERVICE"
@@ -81,9 +82,8 @@ gcloud secrets add-iam-policy-binding SESSION_SECRET \
   --role="roles/secretmanager.secretAccessor" \
   --quiet
 
-ALLOWED_USERS="${ALLOWED_USERS:-$ALLOWED_USER}"
 GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
-ACCESS_CONTACT_EMAIL="${ACCESS_CONTACT_EMAIL:-michaelstephens2011@gmail.com}"
+ACCESS_CONTACT_EMAIL="${ACCESS_CONTACT_EMAIL:-}"
 FEEDBACK_SHEET_ID="${FEEDBACK_SHEET_ID:-}"
 FEEDBACK_SHEET_TAB="${FEEDBACK_SHEET_TAB:-Sheet1}"
 FEEDBACK_GCS_BUCKET="${FEEDBACK_GCS_BUCKET:-sta-feedback-3524d3}"
@@ -102,7 +102,10 @@ fi
 
 echo "==> Deploy Cloud Run (public HTML + app-level Google allow-list)"
 # ^|^ delimiter so ALLOWED_USERS may contain commas
-DEPLOY_ENV="^|^NODE_ENV=production|HOST=0.0.0.0|XAI_MODEL=${XAI_MODEL:-grok-4.5}|ALLOWED_USERS=${ALLOWED_USERS}|ACCESS_CONTACT_EMAIL=${ACCESS_CONTACT_EMAIL}"
+DEPLOY_ENV="^|^NODE_ENV=production|HOST=0.0.0.0|XAI_MODEL=${XAI_MODEL:-grok-4.5}|ALLOWED_USERS=${ALLOWED_USERS}"
+if [[ -n "$ACCESS_CONTACT_EMAIL" ]]; then
+  DEPLOY_ENV="${DEPLOY_ENV}|ACCESS_CONTACT_EMAIL=${ACCESS_CONTACT_EMAIL}"
+fi
 if [[ -n "$GOOGLE_CLIENT_ID" ]]; then
   DEPLOY_ENV="${DEPLOY_ENV}|GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}"
 fi

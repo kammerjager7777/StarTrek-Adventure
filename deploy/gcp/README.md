@@ -42,7 +42,8 @@ https://sta-bridge-1036417382463.us-central1.run.app
 ```bash
 export PROJECT_ID=star-trek-adventure-3524d3
 export REGION=us-central1
-export ALLOWED_USER=mrarcam00@gmail.com
+export ALLOWED_USERS='*'          # or you@example.com,friend@example.com
+export ACCESS_CONTACT_EMAIL=you@example.com   # optional, shown on the access page
 # optional: refresh secret from env
 export XAI_API_KEY=...   # or leave unset to keep existing secret
 ./deploy/gcp/deploy.sh

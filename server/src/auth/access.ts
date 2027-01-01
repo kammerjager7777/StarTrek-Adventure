@@ -2,14 +2,8 @@ import type { NextFunction, Request, Response } from "express";
 import { normalizeEmail, type AuthUser } from "./identity.js";
 
 export const ACCESS_CONTACT_NAME = "Michael";
-export const ACCESS_CONTACT_EMAIL = "michaelstephens2011@gmail.com";
 
-const DEFAULT_ALLOWED = [
-  "mrarcam00@gmail.com",
-  "michaelstephens2011@gmail.com",
-  "npgibbs@gmail.com",
-];
-
+/** Allow-list from ALLOWED_USERS (alias ALLOWED_USER). Empty means nobody. */
 export function parseAllowedEmails(): string[] {
   const raw = process.env.ALLOWED_USERS || process.env.ALLOWED_USER || "";
   if (isPublicSignInRaw(raw)) return [];
@@ -17,8 +11,7 @@ export function parseAllowedEmails(): string[] {
     .split(/[,\s]+/)
     .map((e) => normalizeEmail(e))
     .filter((e) => e.includes("@"));
-  if (listed.length) return [...new Set(listed)];
-  return DEFAULT_ALLOWED.map((e) => normalizeEmail(e));
+  return [...new Set(listed)];
 }
 
 /** `ALLOWED_USERS=*` / `all` / `public`, or ALLOW_PUBLIC_SIGNIN=1 — any Google account. */
@@ -90,7 +83,7 @@ export function accessPayload(user: AuthUser | null) {
     gateEnabled: gateEnabled(),
     contact: {
       name: ACCESS_CONTACT_NAME,
-      email: process.env.ACCESS_CONTACT_EMAIL || ACCESS_CONTACT_EMAIL,
+      email: process.env.ACCESS_CONTACT_EMAIL?.trim() || null,
     },
   };
 }

@@ -45,7 +45,7 @@
                 name="email"
                 type="email"
                 autocomplete="username"
-                placeholder="you@gmail.com"
+                placeholder="you@example.com"
                 required
               />
               <button type="submit" class="access-btn lilac">Continue</button>
@@ -61,18 +61,11 @@
               vessel. If you need clearance, contact
               <strong>Michael</strong> and request access.
             </p>
-            <p class="access-contact">
-              <a id="contact-link" href="mailto:michaelstephens2011@gmail.com"
-                >michaelstephens2011@gmail.com</a
-              >
+            <p class="access-contact hidden" id="contact-line">
+              <a id="contact-link"></a>
             </p>
             <div class="access-actions">
-              <a
-                class="access-btn"
-                id="btn-mail"
-                href="mailto:michaelstephens2011@gmail.com?subject=Star%20Trek%20Adventure%20access%20request"
-                >Contact Michael</a
-              >
+              <a class="access-btn hidden" id="btn-mail">Contact Michael</a>
               <button type="button" class="access-btn secondary" id="btn-other">
                 Try another account
               </button>
@@ -96,12 +89,7 @@
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script>
       (function () {
-        var CONTACT = "michaelstephens2011@gmail.com";
-        var ALLOWED = [
-          "mrarcam00@gmail.com",
-          "michaelstephens2011@gmail.com",
-          "npgibbs@gmail.com",
-        ];
+        var allowedEmails = [];
         var publicSignIn = false;
         var clientId = "";
         var gisReady = false;
@@ -128,8 +116,6 @@
         }
 
         function setContact(email) {
-          if (!email || email.indexOf("@") < 0) email = CONTACT;
-          CONTACT = email;
           var link = document.getElementById("contact-link");
           var mail = document.getElementById("btn-mail");
           link.textContent = email;
@@ -138,12 +124,15 @@
             "mailto:" +
             email +
             "?subject=Star%20Trek%20Adventure%20access%20request";
+          document.getElementById("contact-line").classList.remove("hidden");
+          mail.classList.remove("hidden");
         }
 
+        // Local preview only; the server enforces access.
         function isAllowed(email) {
-          if (publicSignIn) return true;
+          if (publicSignIn || !allowedEmails.length) return true;
           email = String(email || "").trim().toLowerCase();
-          return ALLOWED.indexOf(email) !== -1;
+          return allowedEmails.indexOf(email) !== -1;
         }
 
         function decodeIdToken(token) {
@@ -253,8 +242,8 @@
               setContact(data.contact.email);
             }
             if (data.publicSignIn) publicSignIn = true;
-            if (Array.isArray(data.allowedEmails) && data.allowedEmails.length) {
-              ALLOWED = data.allowedEmails;
+            if (Array.isArray(data.allowedEmails)) {
+              allowedEmails = data.allowedEmails;
             }
             if (data.googleClientId) clientId = data.googleClientId;
             if (data.build && data.build.label) {

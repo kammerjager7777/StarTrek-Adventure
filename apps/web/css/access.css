@@ -208,7 +208,9 @@ body.access-body {
 .access-form.hidden,
 .access-state.hidden,
 .access-preview.hidden,
-.access-gis.hidden {
+.access-gis.hidden,
+.access-contact.hidden,
+.access-btn.hidden {
   display: none;
 }
 
