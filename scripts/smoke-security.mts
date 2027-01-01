@@ -146,6 +146,22 @@ async function corsOrigin(base: string, origin: string): Promise<string | null> 
   return res.headers.get("access-control-allow-origin");
 }
 
+async function secretCheck(env: Record<string, string>): Promise<void> {
+  const child = spawnApp(await freePort(), { SESSION_SECRET: "", ...env });
+  let errors = "";
+  child.stderr?.on("data", (d) => (errors += d));
+  const timer = setTimeout(() => child.kill(), 20_000);
+  const code = await new Promise<number | null>((done) =>
+    child.once("close", (c) => done(c))
+  );
+  clearTimeout(timer);
+  const label = `NODE_ENV=${env.NODE_ENV} K_SERVICE=${env.K_SERVICE || "unset"}`;
+  assert(
+    code !== null && code !== 0 && errors.includes("SESSION_SECRET"),
+    `no start without SESSION_SECRET (${label})`
+  );
+}
+
 async function iapChecks(): Promise<void> {
   const audience = "/projects/1/global/backendServices/2";
   const good = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -282,6 +298,10 @@ async function xaiChecks(base: string, calls: () => number): Promise<void> {
 
 try {
   await iapChecks();
+  await Promise.all([
+    secretCheck({ NODE_ENV: "production", K_SERVICE: "", XAI_API_KEY: "local-stub" }),
+    secretCheck({ NODE_ENV: "development", K_SERVICE: "local-test" }),
+  ]);
   await withApp({}, async (base) => {
     await identityChecks(base);
     await headerChecks(base);

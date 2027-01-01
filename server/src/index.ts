@@ -5,6 +5,14 @@ import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { apiRouter } from "./api/routes.js";
+import { assertSessionSecret } from "./auth/session.js";
+
+try {
+  assertSessionSecret();
+} catch (err) {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, "../../apps/web");

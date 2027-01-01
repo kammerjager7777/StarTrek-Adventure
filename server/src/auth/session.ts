@@ -16,7 +16,17 @@ type SessionPayload = {
   exp: number;
 };
 
+/** Production must have its own SESSION_SECRET; fallbacks are local only. */
+export function assertSessionSecret(): void {
+  const production =
+    process.env.NODE_ENV === "production" || Boolean(process.env.K_SERVICE);
+  if (production && !process.env.SESSION_SECRET?.trim()) {
+    throw new Error("SESSION_SECRET is required in production. Set it and restart.");
+  }
+}
+
 function sessionSecret(): string {
+  assertSessionSecret();
   return (
     process.env.SESSION_SECRET ||
     process.env.XAI_API_KEY ||
