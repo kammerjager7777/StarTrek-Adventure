@@ -45,7 +45,9 @@ app.use(
     referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   })
 );
-app.use(cors());
+// The app is same-origin; only APP_ORIGIN, when set, gets CORS headers.
+const appOrigin = process.env.APP_ORIGIN?.trim().replace(/\/$/, "");
+if (appOrigin) app.use(cors({ origin: [appOrigin] }));
 app.use(express.json({ limit: "8mb" }));
 
 // Health for Cloud Run / LB (no AI call)

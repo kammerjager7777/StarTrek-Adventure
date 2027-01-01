@@ -138,6 +138,14 @@ async function headerChecks(base: string): Promise<void> {
   assert(!headers.has("x-powered-by"), "X-Powered-By is off");
 }
 
+async function corsOrigin(base: string, origin: string): Promise<string | null> {
+  const res = await fetch(`${base}/api/health`, {
+    headers: { Origin: origin },
+  });
+  assert(res.status === 200, `/api/health answers with Origin ${origin}`);
+  return res.headers.get("access-control-allow-origin");
+}
+
 async function iapChecks(): Promise<void> {
   const audience = "/projects/1/global/backendServices/2";
   const good = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -277,6 +285,20 @@ try {
   await withApp({}, async (base) => {
     await identityChecks(base);
     await headerChecks(base);
+    assert(
+      (await corsOrigin(base, "https://other.example")) === null,
+      "no CORS headers when APP_ORIGIN is unset"
+    );
+  });
+  await withApp({ APP_ORIGIN: "https://app.example" }, async (base) => {
+    assert(
+      (await corsOrigin(base, "https://app.example")) === "https://app.example",
+      "APP_ORIGIN is allowed"
+    );
+    assert(
+      (await corsOrigin(base, "https://other.example")) === null,
+      "other origins are not allowed"
+    );
   });
   await withXaiStub((url, calls) =>
     withApp(
