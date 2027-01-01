@@ -121,6 +121,23 @@ async function identityChecks(base: string): Promise<void> {
   assert(malformed.status === 401, "malformed session cookie is signed out");
 }
 
+async function headerChecks(base: string): Promise<void> {
+  const { headers } = await fetch(`${base}/`);
+  const csp = headers.get("content-security-policy") || "";
+  const scripts = csp.split(";").find((d) => d.startsWith("script-src ")) || "";
+  assert(csp.includes("frame-ancestors 'none'"), "CSP sets frame-ancestors");
+  assert(
+    scripts && !scripts.includes("unsafe-inline"),
+    "CSP does not allow inline scripts"
+  );
+  assert(headers.has("strict-transport-security"), "HSTS is on");
+  assert(
+    headers.get("x-content-type-options") === "nosniff",
+    "nosniff is on"
+  );
+  assert(!headers.has("x-powered-by"), "X-Powered-By is off");
+}
+
 async function iapChecks(): Promise<void> {
   const audience = "/projects/1/global/backendServices/2";
   const good = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -257,7 +274,10 @@ async function xaiChecks(base: string, calls: () => number): Promise<void> {
 
 try {
   await iapChecks();
-  await withApp({}, identityChecks);
+  await withApp({}, async (base) => {
+    await identityChecks(base);
+    await headerChecks(base);
+  });
   await withXaiStub((url, calls) =>
     withApp(
       {

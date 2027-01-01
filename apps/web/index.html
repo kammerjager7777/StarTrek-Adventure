@@ -7,37 +7,8 @@
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <script>
-      (function () {
-        var q = location.search;
-        if (/[?&]gate=(login|denied|access_denied)\b/.test(q)) {
-          location.replace("/access.html" + q);
-          return;
-        }
-        fetch("/api/access")
-          .then(function (r) {
-            return r.ok ? r.json() : null;
-          })
-          .then(function (a) {
-            if (!a || !a.gateEnabled) return;
-            if (!a.authenticated) location.replace("/access.html");
-            else if (!a.allowed) location.replace("/access.html?gate=denied");
-          })
-          .catch(function () {});
-      })();
-    </script>
-    <!-- Apply saved theme before paint to avoid flash -->
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem("sta-ui-theme");
-          if (t !== "lcars" && t !== "classic") t = "lcars";
-          document.documentElement.setAttribute("data-ui-theme", t);
-        } catch (e) {
-          document.documentElement.setAttribute("data-ui-theme", "lcars");
-        }
-      })();
-    </script>
+    <!-- Access gate and saved theme; runs before paint -->
+    <script src="/js/boot.js"></script>
     <link rel="stylesheet" href="/css/bridge.css" />
     <link rel="stylesheet" href="/css/themes/lcars.css" />
   </head>

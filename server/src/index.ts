@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
+import helmet from "helmet";
 import { apiRouter } from "./api/routes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +19,32 @@ const HOST =
     ? "0.0.0.0"
     : "127.0.0.1");
 
+const GOOGLE = "https://accounts.google.com";
+
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", GOOGLE],
+        // Bridge meters use style attributes; Google Sign-In adds a <style>.
+        styleSrc: ["'self'", "'unsafe-inline'", GOOGLE],
+        // Google account avatars come from googleusercontent.com.
+        imgSrc: ["'self'", "data:", "blob:", "https://*.googleusercontent.com"],
+        mediaSrc: ["'self'", "blob:"],
+        fontSrc: ["'self'"],
+        connectSrc: ["'self'", GOOGLE],
+        frameSrc: [GOOGLE],
+        frameAncestors: ["'none'"],
+        // Keep plain-http local dev working; production is https through HSTS.
+        upgradeInsecureRequests: null,
+      },
+    },
+    // Google Sign-In uses a popup and checks the page origin.
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+  })
+);
 app.use(cors());
 app.use(express.json({ limit: "8mb" }));
 
