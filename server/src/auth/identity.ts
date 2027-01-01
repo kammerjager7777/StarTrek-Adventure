@@ -1,9 +1,10 @@
 /**
- * Resolve the signed-in user from IAP (Cloud Run) or local dev fallbacks.
+ * Resolve the signed-in user from the session cookie, IAP, or local dev fallbacks.
  * All durable game data is scoped by ownerEmail.
  */
 
 import type { Request, Response, NextFunction } from "express";
+import { trustIapHeader, verifyIapAssertion } from "./iap.js";
 import { decodeSession, readCookie, SESSION_COOKIE } from "./session.js";
 
 export type AuthUser = {
@@ -42,17 +43,16 @@ export function emailToSlug(email: string): string {
 
 /**
  * Extract authenticated user email.
- * - Production / IAP: X-Goog-Authenticated-User-Email
  * - Google Sign-In: signed sta_session cookie
- * - Local: DEV_USER_EMAIL or X-Dev-User-Email when ALLOW_DEV_AUTH / non-production
+ * - IAP: signed assertion, only when TRUST_IAP_HEADER is on
+ * - Local only: X-Dev-User-Email or DEV_USER_EMAIL
  */
-export function resolveAuthUser(req: Request): AuthUser | null {
-  const iapRaw =
-    req.get("x-goog-authenticated-user-email") ||
-    req.get("X-Goog-Authenticated-User-Email");
-  if (iapRaw?.trim()) {
-    const email = normalizeEmail(iapRaw);
-    if (email && email.includes("@")) {
+export async function resolveAuthUser(req: Request): Promise<AuthUser | null> {
+  if (trustIapHeader()) {
+    const assertion = req.get("x-goog-iap-jwt-assertion");
+    if (assertion) {
+      const email = normalizeEmail((await verifyIapAssertion(assertion)) || "");
+      if (!email.includes("@")) return null;
       return { email, slug: emailToSlug(email), source: "iap" };
     }
   }
@@ -67,9 +67,7 @@ export function resolveAuthUser(req: Request): AuthUser | null {
   }
 
   const allowDev =
-    process.env.ALLOW_DEV_AUTH === "1" ||
-    process.env.NODE_ENV !== "production" ||
-    !process.env.K_SERVICE;
+    process.env.NODE_ENV !== "production" && !process.env.K_SERVICE;
 
   if (allowDev) {
     const header =
@@ -90,12 +88,12 @@ export function resolveAuthUser(req: Request): AuthUser | null {
 }
 
 /** Require a signed-in user on /api routes (except health probes). */
-export function requireUser(
+export async function requireUser(
   req: Request,
   res: Response,
   next: NextFunction
-): void {
-  const user = resolveAuthUser(req);
+): Promise<void> {
+  const user = await resolveAuthUser(req);
   if (!user) {
     res.status(401).json({
       error: "login_required",

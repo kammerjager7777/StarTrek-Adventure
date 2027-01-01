@@ -79,8 +79,8 @@ apiRouter.get("/ai/status", async (_req, res) => {
 });
 
 /** Public access-gate payload (no login required). */
-apiRouter.get("/access", (req, res) => {
-  const user = resolveAuthUser(req);
+apiRouter.get("/access", async (req, res) => {
+  const user = await resolveAuthUser(req);
   const payload = accessPayload(user);
   const local =
     process.env.NODE_ENV !== "production" && !process.env.K_SERVICE;
@@ -143,7 +143,7 @@ apiRouter.get("/feedback/shots/:file", async (req, res) => {
 });
 
 /**
- * All game/profile routes require a signed-in user (IAP email or local dev).
+ * All game/profile routes require a signed-in user (session cookie, IAP, or local dev).
  * Data is strictly scoped to that account.
  */
 apiRouter.use(requireUser);
