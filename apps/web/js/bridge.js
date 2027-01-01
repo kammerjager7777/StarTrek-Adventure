@@ -4632,7 +4632,6 @@ function sortByUpdatedDesc(a, b) {
 
 /** Reload should return to the live mission/campaign, not start a new captain. */
 async function resumeBestAvailable() {
-  let busy = false;
   const existing = getActiveRun();
   if (existing) {
     try {
@@ -4656,8 +4655,14 @@ async function resumeBestAvailable() {
     const profiles = (pdata.profiles || []).slice().sort(sortByUpdatedDesc);
     if (profiles[0]?.id) {
       const result = await continueProfile(profiles[0].id);
-      if (result === "busy") busy = true;
-      else if (result) return true;
+      if (result === "busy") {
+        // The campaign is still there: do not open an older game or start a new one.
+        showIdleMessage(
+          "The bridge computer is busy. Your campaign is saved. Reload the page shortly, or open Campaign to continue."
+        );
+        return true;
+      }
+      if (result) return true;
     }
   } catch (err) {
     console.warn("[bridge] profile continue failed", err?.message || err);
@@ -4676,13 +4681,6 @@ async function resumeBestAvailable() {
     console.warn("[bridge] games resume failed", err?.message || err);
   }
 
-  if (busy) {
-    // The campaign is still there, so do not start a new game over it.
-    showIdleMessage(
-      "The bridge computer is busy. Your campaign is saved. Reload the page shortly, or open Campaign to continue."
-    );
-    return true;
-  }
   return false;
 }
 

@@ -576,8 +576,18 @@ async function normalPlayChecks(base: string): Promise<void> {
   assert(!wrong.length, `five players in the same minute get past every limit ${wrong}`);
 }
 
+const LIMIT_VARS = [
+  "XAI_RATE_LIMIT_PER_MIN",
+  "VOICE_RATE_LIMIT_PER_MIN",
+  "XAI_GLOBAL_LIMIT_PER_MIN",
+  "VOICE_GLOBAL_LIMIT_PER_MIN",
+];
+
 /** The global budgets empty and refill with the clock, without waiting. */
 function windowResetChecks(): void {
+  // Check the defaults, whatever limits the shell exports.
+  const saved = LIMIT_VARS.map((name) => [name, process.env[name]] as const);
+  for (const name of LIMIT_VARS) delete process.env[name];
   const realNow = Date.now;
   let now = realNow();
   Date.now = () => now;
@@ -611,6 +621,9 @@ function windowResetChecks(): void {
     }
   } finally {
     Date.now = realNow;
+    for (const [name, value] of saved) {
+      if (value !== undefined) process.env[name] = value;
+    }
   }
 }
 
