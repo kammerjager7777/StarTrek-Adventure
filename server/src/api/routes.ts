@@ -40,7 +40,7 @@ import {
   requireAllowedUser,
 } from "../auth/access.js";
 import { googleClientId, verifyGoogleIdToken } from "../auth/google.js";
-import { limitXaiCalls } from "./rateLimit.js";
+import { limitVoiceCalls, limitXaiCalls } from "./rateLimit.js";
 import { buildPayload } from "../buildInfo.js";
 import { clearSessionCookie, setSessionCookie } from "../auth/session.js";
 import {
@@ -332,7 +332,7 @@ apiRouter.patch("/games/:runId/settings", async (req, res) => {
  * Body: { speaker?: "narrator"|crewId|name, text?: string, emotion?: string }
  * Returns audio/mpeg. When text is omitted, uses current pending narration / crew line.
  */
-apiRouter.post("/games/:runId/voice/speak", limitXaiCalls, async (req, res) => {
+apiRouter.post("/games/:runId/voice/speak", limitVoiceCalls, async (req, res) => {
   const t0 = performance.now();
   try {
     const tResolve0 = performance.now();

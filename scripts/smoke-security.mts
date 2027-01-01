@@ -7,6 +7,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
+import { devNull } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,16 +39,77 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+const IAP_AUDIENCE = "/projects/1/global/backendServices/2";
+const GOOGLE_CLIENT_ID = "security-smoke.apps.googleusercontent.com";
+const iapKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const otherKey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const iapKeySet = {
+  k1: iapKey.publicKey.export({ type: "spki", format: "pem" }),
+};
+
+function iapToken(over: object = {}, key = iapKey.privateKey): string {
+  const b64 = (v: unknown) =>
+    Buffer.from(JSON.stringify(v)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    iss: "https://cloud.google.com/iap",
+    aud: IAP_AUDIENCE,
+    email: USER,
+    iat: now,
+    exp: now + 300,
+    ...over,
+  };
+  const data = `${b64({ alg: "ES256", kid: "k1" })}.${b64(claims)}`;
+  const sig = sign("sha256", Buffer.from(data), {
+    key,
+    dsaEncoding: "ieee-p1363",
+  });
+  return `${data}.${sig.toString("base64url")}`;
+}
+
+/**
+ * Loaded into each spawned app before its own code: stands in for Google's
+ * key and token endpoints, and blocks every other non-local request.
+ */
+const googleStub = `data:text/javascript,${encodeURIComponent(`
+  const realFetch = globalThis.fetch;
+  const tokens = ${JSON.stringify({
+    "good-token": { aud: GOOGLE_CLIENT_ID },
+    "other-client-token": { aud: "other-client" },
+  })};
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === "127.0.0.1") return realFetch(input, init);
+    if (url.href === "https://www.gstatic.com/iap/verify/public_key") {
+      return Response.json(${JSON.stringify(iapKeySet)});
+    }
+    if (url.origin + url.pathname === "https://oauth2.googleapis.com/tokeninfo") {
+      const known = tokens[url.searchParams.get("id_token")];
+      if (!known) return Response.json({ error: "invalid_token" }, { status: 400 });
+      return Response.json({
+        iss: "https://accounts.google.com",
+        email: ${JSON.stringify(USER)},
+        email_verified: "true",
+        exp: String(Math.floor(Date.now() / 1000) + 300),
+        ...known,
+      });
+    }
+    throw new Error("blocked outbound request in test: " + url.origin);
+  };
+`)}`;
+
 const running = new Set<ChildProcess>();
 
 function spawnApp(port: number, env: Record<string, string>): ChildProcess {
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", "server/src/index.ts"],
+    ["--import", googleStub, "--import", "tsx", "server/src/index.ts"],
     {
       cwd: root,
       env: {
         PATH: process.env.PATH,
+        // Keep a local .env out of the test servers.
+        DOTENV_CONFIG_PATH: devNull,
         HOST: "127.0.0.1",
         PORT: String(port),
         NODE_ENV: "production",
@@ -163,56 +225,35 @@ async function secretCheck(env: Record<string, string>): Promise<void> {
 }
 
 async function iapChecks(): Promise<void> {
-  const audience = "/projects/1/global/backendServices/2";
-  const good = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const other = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const b64 = (v: unknown) =>
-    Buffer.from(JSON.stringify(v)).toString("base64url");
-  const now = Math.floor(Date.now() / 1000);
-  const claims = {
-    iss: "https://cloud.google.com/iap",
-    aud: audience,
-    email: USER,
-    iat: now,
-    exp: now + 300,
-  };
-  const token = (over: object = {}, key = good.privateKey) => {
-    const data = `${b64({ alg: "ES256", kid: "k1" })}.${b64({ ...claims, ...over })}`;
-    const sig = sign("sha256", Buffer.from(data), {
-      key,
-      dsaEncoding: "ieee-p1363",
-    });
-    return `${data}.${sig.toString("base64url")}`;
-  };
-
   const realFetch = globalThis.fetch;
+  const realNow = Date.now;
   let keyFetches = 0;
+  let keysDown = false;
   globalThis.fetch = async () => {
     keyFetches++;
-    return Response.json({
-      k1: good.publicKey.export({ type: "spki", format: "pem" }),
-    });
+    if (keysDown) throw new Error("keys unavailable");
+    return Response.json(iapKeySet);
   };
   try {
     delete process.env.IAP_AUDIENCE;
     assert(
-      (await verifyIapAssertion(token())) === null,
+      (await verifyIapAssertion(iapToken())) === null,
       "IAP assertion needs IAP_AUDIENCE"
     );
-    process.env.IAP_AUDIENCE = audience;
+    process.env.IAP_AUDIENCE = IAP_AUDIENCE;
     const both = await Promise.all([
-      verifyIapAssertion(token()),
-      verifyIapAssertion(token()),
+      verifyIapAssertion(iapToken()),
+      verifyIapAssertion(iapToken()),
     ]);
     assert(
       both.every((email) => email === USER),
       "valid IAP assertions are accepted"
     );
     const bad: Array<[string, string]> = [
-      ["wrong key", token({}, other.privateKey)],
-      ["wrong audience", token({ aud: "other" })],
-      ["wrong issuer", token({ iss: "other" })],
-      ["expired", token({ exp: now - 300 })],
+      ["wrong key", iapToken({}, otherKey.privateKey)],
+      ["wrong audience", iapToken({ aud: "other" })],
+      ["wrong issuer", iapToken({ iss: "other" })],
+      ["expired", iapToken({ exp: Math.floor(Date.now() / 1000) - 300 })],
     ];
     for (const [name, value] of bad) {
       assert(
@@ -221,11 +262,81 @@ async function iapChecks(): Promise<void> {
       );
     }
     assert(keyFetches === 1, "IAP keys are cached");
+
+    keysDown = true;
+    Date.now = () => realNow() + 2 * 60 * 60 * 1000;
+    const afterFailure = await verifyIapAssertion(iapToken());
+    assert(
+      keyFetches === 2 && afterFailure === USER,
+      "a failed key refresh falls back to the cached key"
+    );
   } finally {
+    Date.now = realNow;
     globalThis.fetch = realFetch;
     delete process.env.IAP_AUDIENCE;
   }
 }
+
+async function iapHttpChecks(base: string): Promise<void> {
+  const me = (headers: Record<string, string>) =>
+    fetch(`${base}/api/me`, { headers });
+  const plain = { "X-Goog-Authenticated-User-Email": `accounts.google.com:${USER}` };
+  assert(
+    (await me(plain)).status === 401,
+    "flag on: plain identity header is still ignored"
+  );
+  const good = await me({ "x-goog-iap-jwt-assertion": iapToken() });
+  const user = (await good.json()) as { email?: string; source?: string };
+  assert(
+    good.status === 200 && user.email === USER && user.source === "iap",
+    "flag on: valid assertion is accepted"
+  );
+  const bad = iapToken({}, otherKey.privateKey);
+  assert(
+    (await me({ ...plain, "x-goog-iap-jwt-assertion": bad })).status === 401,
+    "flag on: badly signed assertion is rejected"
+  );
+}
+
+async function googleSignInChecks(base: string): Promise<void> {
+  const signIn = (body: object) =>
+    fetch(`${base}/api/auth/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const refused: Array<[string, object]> = [
+    ["missing token", {}],
+    ["malformed token", { idToken: "not-a-token" }],
+    ["token for another client", { idToken: "other-client-token" }],
+  ];
+  for (const [name, body] of refused) {
+    const res = await signIn(body);
+    assert(
+      res.status === 401 && !res.headers.has("set-cookie"),
+      `Google sign-in refused without a cookie: ${name}`
+    );
+  }
+  const res = await signIn({ idToken: "good-token" });
+  const set = res.headers.get("set-cookie") || "";
+  assert(
+    res.status === 200 && /HttpOnly/.test(set) && /Secure/.test(set),
+    "Google sign-in sets a secure session cookie"
+  );
+  const me = await fetch(`${base}/api/me`, {
+    headers: { Cookie: set.split(";")[0] },
+  });
+  assert(me.status === 200, "the new session cookie works");
+}
+
+const XAI_POSTS = [
+  "/api/games",
+  "/api/games/none/action",
+  "/api/games/none/crew/portraits",
+  "/api/games/none/crew/advice",
+  "/api/profiles/none/continue",
+];
+const VOICE_POST = "/api/games/none/voice/speak";
 
 /** Local stand-in for xAI that counts every request it receives. */
 async function withXaiStub(
@@ -260,35 +371,51 @@ async function xaiChecks(base: string, calls: () => number): Promise<void> {
   );
   const anonymous = await fetch(`${base}/api/ai/status`);
   assert(anonymous.status === 401, "/api/ai/status requires sign-in");
-  assert(calls() === 0, "signed-out status calls send nothing to xAI");
+  for (const route of [...XAI_POSTS, VOICE_POST]) {
+    const res = await fetch(base + route, { method: "POST" });
+    assert(res.status === 401, `POST ${route} requires sign-in`);
+  }
+  assert(calls() === 0, "signed-out requests send nothing to xAI");
 
-  const statuses: number[] = [];
-  for (let i = 0; i < 31; i++) {
-    const res = await fetch(`${base}/api/ai/status`, { headers: cookie });
-    statuses.push(res.status);
-    if (i === 30) {
-      const limited = (await res.json()) as { error?: string };
-      assert(limited.error, "limited response has a JSON error");
+  const send = (route: string, method = "POST") =>
+    fetch(base + route, { method, headers: cookie });
+  const repeat = async (times: number, route: string, method?: string) => {
+    const statuses: number[] = [];
+    for (let i = 0; i < times; i++) {
+      const res = await send(route, method);
+      await res.arrayBuffer();
+      statuses.push(res.status);
     }
-  }
-  assert(
-    statuses.slice(0, 30).every((s) => s === 200) && statuses[30] === 429,
-    "31st xAI request in a minute gets 429"
-  );
-  assert(calls() === 30, "limited request sends nothing to xAI");
+    return statuses;
+  };
 
-  const limitedRoutes = [
-    "/api/games",
-    "/api/games/none/action",
-    "/api/games/none/crew/portraits",
-    "/api/games/none/crew/advice",
-    "/api/games/none/voice/speak",
-    "/api/profiles/none/continue",
-  ];
-  for (const route of limitedRoutes) {
-    const res = await fetch(base + route, { method: "POST", headers: cookie });
-    assert(res.status === 429, `POST ${route} shares the limit`);
+  // 404: the run does not exist, so the request got past the limiter.
+  const voice = await repeat(239, VOICE_POST);
+  assert(voice.every((s) => s === 404), "239 voice requests are not limited");
+  const status = await repeat(60, "/api/ai/status", "GET");
+  assert(
+    status.every((s) => s === 200),
+    "60 other AI requests fit beside heavy voice use"
+  );
+  assert(calls() === 60, "each allowed status check reaches the xAI stub");
+  const limited = await send("/api/ai/status", "GET");
+  const limitedBody = (await limited.json()) as {
+    error?: string;
+    retryAfter?: number;
+  };
+  assert(
+    limited.status === 429 && limitedBody.error && limitedBody.retryAfter,
+    "61st request gets 429 with a JSON error"
+  );
+  for (const route of XAI_POSTS) {
+    assert((await send(route)).status === 429, `POST ${route} shares the limit`);
   }
+  assert(calls() === 60, "limited requests send nothing to xAI");
+  const lastVoice = await repeat(2, VOICE_POST);
+  assert(
+    lastVoice[0] === 404 && lastVoice[1] === 429,
+    "voice has its own limit of 240"
+  );
   const other = { Cookie: `sta_session=${encodeSession(OTHER_USER)}` };
   const second = await fetch(`${base}/api/ai/status`, { headers: other });
   assert(second.status === 200, "another user has a separate limit");
@@ -320,6 +447,28 @@ try {
       "other origins are not allowed"
     );
   });
+  await withApp(
+    { TRUST_IAP_HEADER: "1", IAP_AUDIENCE },
+    iapHttpChecks
+  );
+  await withApp({ GOOGLE_CLIENT_ID }, googleSignInChecks);
+  await withApp(
+    { XAI_RATE_LIMIT_PER_MIN: "1", VOICE_RATE_LIMIT_PER_MIN: "2" },
+    async (base) => {
+      const statuses: number[] = [];
+      for (const route of [
+        ...Array(2).fill(XAI_POSTS[1]),
+        ...Array(3).fill(VOICE_POST),
+      ]) {
+        const res = await fetch(base + route, { method: "POST", headers: cookie });
+        statuses.push(res.status);
+      }
+      assert(
+        statuses.join() === "400,429,404,404,429",
+        "both limits can be set by env"
+      );
+    }
+  );
   await withXaiStub((url, calls) =>
     withApp(
       {

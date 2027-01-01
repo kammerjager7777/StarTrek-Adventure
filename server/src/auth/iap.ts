@@ -42,7 +42,14 @@ async function publicKey(kid: string): Promise<KeyObject | undefined> {
     });
   }
   // Concurrent requests share the same refresh.
-  if (pending) await pending;
+  if (pending) {
+    try {
+      await pending;
+    } catch (err) {
+      // A failed refresh must not reject requests signed with a known key.
+      if (!keys.has(kid)) throw err;
+    }
+  }
   return keys.get(kid);
 }
 
