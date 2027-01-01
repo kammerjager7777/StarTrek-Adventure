@@ -5,12 +5,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER = "security-smoke@example.com";
+const OTHER_USER = "security-smoke-2@example.com";
 const SECRET = "security-smoke-session-secret";
 process.env.SESSION_SECRET = SECRET;
 
@@ -184,9 +186,88 @@ async function iapChecks(): Promise<void> {
   }
 }
 
+/** Local stand-in for xAI that counts every request it receives. */
+async function withXaiStub(
+  run: (url: string, calls: () => number) => Promise<void>
+): Promise<void> {
+  let calls = 0;
+  const stub = createHttpServer((_req, res) => {
+    calls++;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] }));
+  });
+  await new Promise<void>((done) => stub.listen(0, "127.0.0.1", done));
+  const { port } = stub.address() as AddressInfo;
+  try {
+    await run(`http://127.0.0.1:${port}/v1`, () => calls);
+  } finally {
+    stub.closeAllConnections();
+    await new Promise((done) => stub.close(done));
+  }
+}
+
+async function xaiChecks(base: string, calls: () => number): Promise<void> {
+  const health = await fetch(`${base}/api/health`);
+  const body = (await health.json()) as {
+    ok: boolean;
+    narrator: string;
+    ai: { ready: boolean };
+  };
+  assert(
+    body.ok && body.narrator === "llm" && body.ai.ready,
+    "/api/health reports the configured narrator"
+  );
+  const anonymous = await fetch(`${base}/api/ai/status`);
+  assert(anonymous.status === 401, "/api/ai/status requires sign-in");
+  assert(calls() === 0, "signed-out status calls send nothing to xAI");
+
+  const statuses: number[] = [];
+  for (let i = 0; i < 31; i++) {
+    const res = await fetch(`${base}/api/ai/status`, { headers: cookie });
+    statuses.push(res.status);
+    if (i === 30) {
+      const limited = (await res.json()) as { error?: string };
+      assert(limited.error, "limited response has a JSON error");
+    }
+  }
+  assert(
+    statuses.slice(0, 30).every((s) => s === 200) && statuses[30] === 429,
+    "31st xAI request in a minute gets 429"
+  );
+  assert(calls() === 30, "limited request sends nothing to xAI");
+
+  const limitedRoutes = [
+    "/api/games",
+    "/api/games/none/action",
+    "/api/games/none/crew/portraits",
+    "/api/games/none/crew/advice",
+    "/api/games/none/voice/speak",
+    "/api/profiles/none/continue",
+  ];
+  for (const route of limitedRoutes) {
+    const res = await fetch(base + route, { method: "POST", headers: cookie });
+    assert(res.status === 429, `POST ${route} shares the limit`);
+  }
+  const other = { Cookie: `sta_session=${encodeSession(OTHER_USER)}` };
+  const second = await fetch(`${base}/api/ai/status`, { headers: other });
+  assert(second.status === 200, "another user has a separate limit");
+  const games = await fetch(`${base}/api/games`, { headers: cookie });
+  assert(games.status === 200, "routes that do not call xAI are not limited");
+}
+
 try {
   await iapChecks();
   await withApp({}, identityChecks);
+  await withXaiStub((url, calls) =>
+    withApp(
+      {
+        XAI_API_KEY: "local-stub",
+        XAI_BASE_URL: url,
+        ALLOWED_USERS: `${USER},${OTHER_USER}`,
+      },
+      (base) => xaiChecks(base, calls)
+    )
+  );
 } finally {
   for (const child of running) child.kill();
   await rm(userDataRoot(USER), { recursive: true, force: true });

@@ -19,7 +19,11 @@ import {
   readDebugLog,
   readDebugLogText,
 } from "../debug/sessionDebugLog.js";
-import { checkXaiConnectivity } from "../services/xai/connectivity.js";
+import {
+  checkXaiConnectivity,
+  isKeyConfigured,
+  modelName,
+} from "../services/xai/connectivity.js";
 import { synthesizeSpeech } from "../services/xai/tts.js";
 import {
   deleteProfile,
@@ -36,6 +40,7 @@ import {
   requireAllowedUser,
 } from "../auth/access.js";
 import { googleClientId, verifyGoogleIdToken } from "../auth/google.js";
+import { limitXaiCalls } from "./rateLimit.js";
 import { buildPayload } from "../buildInfo.js";
 import { clearSessionCookie, setSessionCookie } from "../auth/session.js";
 import {
@@ -49,33 +54,24 @@ import {
 
 export const apiRouter = Router();
 
-apiRouter.get("/health", async (_req, res) => {
-  // Always HTTP 200 so clients can read the structured AI status body.
-  // Game start still hard-fails with 503 on POST /games when AI is down.
-  const probe = await checkXaiConnectivity({ force: false });
+/** Static status: reports configuration only, never calls xAI. */
+apiRouter.get("/health", (_req, res) => {
+  const configured = isKeyConfigured();
   res.json({
-    ok: probe.ok,
+    ok: configured,
     name: "Star Trek Adventure",
     phase: 1,
     build: buildPayload(),
-    xai: probe.configured,
-    narrator: probe.ok ? "llm" : "unavailable",
-    model: probe.model,
+    xai: configured,
+    narrator: configured ? "llm" : "unavailable",
+    model: modelName(),
     ai: {
-      ready: probe.ok,
-      configured: probe.configured,
-      reachable: probe.reachable,
-      reason: probe.reason,
-      detail: probe.detail,
-      checkedAt: probe.checkedAt,
+      ready: configured,
+      configured,
+      reason: configured ? undefined : "No valid XAI_API_KEY in .env. Add your key from https://console.x.ai and restart the server.",
+      checkedAt: new Date().toISOString(),
     },
   });
-});
-
-/** Explicit AI link check (always live / forced) */
-apiRouter.get("/ai/status", async (_req, res) => {
-  const probe = await checkXaiConnectivity({ force: true });
-  res.json(probe);
 });
 
 /** Public access-gate payload (no login required). */
@@ -148,6 +144,12 @@ apiRouter.get("/feedback/shots/:file", async (req, res) => {
  */
 apiRouter.use(requireUser);
 apiRouter.use(requireAllowedUser);
+
+/** Explicit AI link check (always live / forced) */
+apiRouter.get("/ai/status", limitXaiCalls, async (_req, res) => {
+  const probe = await checkXaiConnectivity({ force: true });
+  res.json(probe);
+});
 
 /** Who am I — for UI account label */
 apiRouter.post("/feedback", async (req, res) => {
@@ -222,7 +224,7 @@ apiRouter.get("/me", async (req, res) => {
   });
 });
 
-apiRouter.post("/games", async (req, res) => {
+apiRouter.post("/games", limitXaiCalls, async (req, res) => {
   try {
     const view = await startNewGame(req.user!.email);
     res.status(201).json(view);
@@ -288,7 +290,7 @@ apiRouter.delete("/games/:runId", async (req, res) => {
 });
 
 /** Generate / refresh crew portraits for a run (xAI Imagine) */
-apiRouter.post("/games/:runId/crew/portraits", async (req, res) => {
+apiRouter.post("/games/:runId/crew/portraits", limitXaiCalls, async (req, res) => {
   try {
     const view = await generateCrewPortraits(req.params.runId, req.user!.email);
     if (!view) {
@@ -330,7 +332,7 @@ apiRouter.patch("/games/:runId/settings", async (req, res) => {
  * Body: { speaker?: "narrator"|crewId|name, text?: string, emotion?: string }
  * Returns audio/mpeg. When text is omitted, uses current pending narration / crew line.
  */
-apiRouter.post("/games/:runId/voice/speak", async (req, res) => {
+apiRouter.post("/games/:runId/voice/speak", limitXaiCalls, async (req, res) => {
   const t0 = performance.now();
   try {
     const tResolve0 = performance.now();
@@ -410,7 +412,7 @@ apiRouter.get("/games/:runId/voice/profiles", async (req, res) => {
   }
 });
 
-apiRouter.post("/games/:runId/action", async (req, res) => {
+apiRouter.post("/games/:runId/action", limitXaiCalls, async (req, res) => {
   try {
     const text = String(req.body?.text ?? "").trim();
     if (!text) {
@@ -553,7 +555,7 @@ apiRouter.delete("/profiles/:id", async (req, res) => {
 });
 
 /** Resume active run or start next mission from a campaign profile */
-apiRouter.post("/profiles/:id/continue", async (req, res) => {
+apiRouter.post("/profiles/:id/continue", limitXaiCalls, async (req, res) => {
   try {
     const view = await continueProfile(req.params.id, req.user!.email);
     if (!view) {
@@ -576,7 +578,7 @@ apiRouter.post("/profiles/:id/continue", async (req, res) => {
 });
 
 /** Ask a bridge officer for advice (no dice / no play turn) */
-apiRouter.post("/games/:runId/crew/advice", async (req, res) => {
+apiRouter.post("/games/:runId/crew/advice", limitXaiCalls, async (req, res) => {
   try {
     const memberId = String(req.body?.memberId || "").trim();
     if (!memberId) {

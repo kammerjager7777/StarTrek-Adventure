@@ -38,7 +38,7 @@ function baseUrl(): string {
   return (process.env.XAI_BASE_URL || "https://api.x.ai/v1").replace(/\/$/, "");
 }
 
-function modelName(): string {
+export function modelName(): string {
   return process.env.XAI_MODEL || "grok-4.5";
 }
 

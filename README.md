@@ -26,7 +26,7 @@ XAI_API_KEY=xai-...
 # optional: XAI_MODEL=grok-4.5
 ```
 
-Check AI link: `GET http://127.0.0.1:3000/api/ai/status`  
+Check AI link: `GET http://127.0.0.1:3000/api/ai/status` (sign-in required in production)  
 → `"ok": true` required to start. If false, the bridge shows a red error banner and **Retry connection**.
 
 ## How to play
