@@ -501,7 +501,7 @@ Phase 0 types in `packages/game-core/src/types.ts` are the canonical contract (`
 - Mission offers receive current standing, flags, and crises so antagonists/ports reflect the campaign.
 
 ### 16.4 Profiles & account isolation
-- All durable data is **scoped by signed-in email** (IAP `X-Goog-Authenticated-User-Email`, or local browser account).
+- All durable data is **scoped by signed-in email**. Identity comes from the signed `sta_session` cookie set by Google Sign-In, and optionally from the signed IAP assertion when `TRUST_IAP_HEADER` is on. Local play uses the local browser account.
 - **Local play:** the bridge stores `sta-user-email` in `localStorage` and sends `X-Dev-User-Email` on every API call. Opening **History** always shows **Signed in as** that email (and can switch local accounts).
 - Paths: `data/users/{emailSlug}/profiles/{id}.json`, `data/users/{emailSlug}/saves/{runId}.json`.
 - `GameState.ownerEmail` and `CampaignProfile.ownerEmail` stamp ownership; list/get/delete/continue refuse cross-account access.
