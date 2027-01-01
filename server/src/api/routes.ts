@@ -97,23 +97,41 @@ apiRouter.get("/auth/config", (_req, res) => {
 });
 
 apiRouter.post("/auth/google", async (req, res) => {
-  const idToken = String(req.body?.idToken || req.body?.credential || "");
-  const verified = await verifyGoogleIdToken(idToken);
-  if (!verified) {
-    res.status(401).json({
-      error: "login_failed",
-      detail: "Google sign-in could not be verified.",
+  try {
+    const idToken = req.body?.idToken || req.body?.credential;
+    if (typeof idToken !== "string") {
+      res.status(400).json({
+        error: "bad_request",
+        detail: "A Google sign-in token is required.",
+      });
+      return;
+    }
+    const verified = await verifyGoogleIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({
+        error: "login_failed",
+        detail: "Google sign-in could not be verified.",
+      });
+      return;
+    }
+    setSessionCookie(res, verified.email);
+    const allowed = isEmailAllowed(verified.email);
+    res.json({
+      ok: true,
+      email: verified.email,
+      allowed,
+      gate: allowed ? "/" : "/access.html?gate=denied",
     });
-    return;
+  } catch (err) {
+    console.error(
+      "Google sign-in check failed:",
+      err instanceof Error ? err.message : err
+    );
+    res.status(502).json({
+      error: "login_unavailable",
+      detail: "Google sign-in is unavailable right now. Try again shortly.",
+    });
   }
-  setSessionCookie(res, verified.email);
-  const allowed = isEmailAllowed(verified.email);
-  res.json({
-    ok: true,
-    email: verified.email,
-    allowed,
-    gate: allowed ? "/" : "/access.html?gate=denied",
-  });
 });
 
 apiRouter.post("/auth/logout", (_req, res) => {

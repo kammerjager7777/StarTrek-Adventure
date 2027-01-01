@@ -80,11 +80,12 @@
     })
       .then(function (r) {
         return r.json().then(function (body) {
-          return { ok: r.ok, body: body };
+          return { status: r.status, body: body };
         });
       })
       .then(function (out) {
-        if (!out.body) return;
+        // An outage is not a denied account; leave the sign-in page up.
+        if (!out.body || out.status >= 500) return;
         if (out.body.allowed) {
           window.location.replace("/");
           return;

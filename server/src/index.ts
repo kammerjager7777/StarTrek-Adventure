@@ -2,7 +2,7 @@ import "dotenv/config";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
 import helmet from "helmet";
 import { apiRouter } from "./api/routes.js";
 import { assertSessionSecret } from "./auth/session.js";
@@ -57,6 +57,12 @@ app.use(
 const appOrigin = process.env.APP_ORIGIN?.trim().replace(/\/$/, "");
 if (appOrigin) app.use(cors({ origin: [appOrigin] }));
 app.use(express.json({ limit: "8mb" }));
+const bodyError: ErrorRequestHandler = (err, _req, res, next) => {
+  const status = Number(err?.status);
+  if (!(status >= 400 && status < 500)) return next(err);
+  res.status(status).json({ error: "The request body could not be read." });
+};
+app.use(bodyError);
 
 // Health for Cloud Run / LB (no AI call)
 app.get("/healthz", (_req, res) => {

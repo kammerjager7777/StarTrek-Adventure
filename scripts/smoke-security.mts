@@ -84,7 +84,16 @@ const googleStub = `data:text/javascript,${encodeURIComponent(`
       return Response.json(${JSON.stringify(iapKeySet)});
     }
     if (url.origin + url.pathname === "https://oauth2.googleapis.com/tokeninfo") {
-      const known = tokens[url.searchParams.get("id_token")];
+      const token = url.searchParams.get("id_token");
+      if (token === "network-error") throw new TypeError("fetch failed");
+      if (token === "google-500") return new Response("oops", { status: 500 });
+      if (token === "google-not-json") return new Response("oops");
+      if (token === "google-hangs") {
+        return new Promise((_, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason));
+        });
+      }
+      const known = tokens[token];
       if (!known) return Response.json({ error: "invalid_token" }, { status: 400 });
       return Response.json({
         iss: "https://accounts.google.com",
@@ -129,7 +138,7 @@ function spawnApp(port: number, env: Record<string, string>): ChildProcess {
 
 async function withApp(
   env: Record<string, string>,
-  run: (base: string) => Promise<void>
+  run: (base: string, child: ChildProcess) => Promise<void>
 ): Promise<void> {
   const port = await freePort();
   const child = spawnApp(port, env);
@@ -148,7 +157,7 @@ async function withApp(
       if (up?.ok) break;
       await new Promise((done) => setTimeout(done, 100));
     }
-    await run(base);
+    await run(base, child);
   } finally {
     child.kill();
     await exited;
@@ -298,15 +307,62 @@ async function iapHttpChecks(base: string): Promise<void> {
   );
 }
 
-async function googleSignInChecks(base: string): Promise<void> {
+async function googleSignInChecks(
+  base: string,
+  child: ChildProcess
+): Promise<void> {
   const signIn = (body: object) =>
     fetch(`${base}/api/auth/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+  const post = (body?: string) =>
+    fetch(`${base}/api/auth/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+  const expectError = async (
+    name: string,
+    pending: Promise<Response>,
+    status: number
+  ) => {
+    const res = await pending;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    assert(
+      res.status === status && body.error && !res.headers.has("set-cookie"),
+      `Google sign-in gives ${status} with a JSON error and no cookie: ${name}`
+    );
+  };
+  // Takes the full 10 s timeout, so it runs beside the other checks.
+  const hang = expectError("Google hangs", signIn({ idToken: "google-hangs" }), 502);
+  await expectError("missing body", post(), 400);
+  await expectError("empty body", post(""), 400);
+  await expectError("empty object", post("{}"), 400);
+  await expectError("malformed JSON", post('{"idToken":'), 400);
+  for (const value of [
+    "null",
+    "0",
+    "123",
+    "true",
+    "[]",
+    '["good-token"]',
+    "{}",
+    '{"toString":null}',
+  ]) {
+    await expectError(`idToken ${value}`, post(`{"idToken":${value}}`), 400);
+  }
+  await expectError("unpaired surrogate", post('{"idToken":"\\ud800"}'), 401);
+  await expectError("network error", signIn({ idToken: "network-error" }), 502);
+  await expectError("Google 500", signIn({ idToken: "google-500" }), 502);
+  await expectError(
+    "unreadable Google reply",
+    signIn({ idToken: "google-not-json" }),
+    502
+  );
+
   const refused: Array<[string, object]> = [
-    ["missing token", {}],
     ["malformed token", { idToken: "not-a-token" }],
     ["token for another client", { idToken: "other-client-token" }],
   ];
@@ -327,6 +383,13 @@ async function googleSignInChecks(base: string): Promise<void> {
     headers: { Cookie: set.split(";")[0] },
   });
   assert(me.status === 200, "the new session cookie works");
+
+  await hang;
+  const alive = await fetch(`${base}/healthz`).catch(() => null);
+  assert(
+    alive?.ok && child.exitCode === null && child.signalCode === null,
+    "the server is still running after every sign-in failure"
+  );
 }
 
 const XAI_POSTS = [
@@ -451,7 +514,6 @@ try {
     { TRUST_IAP_HEADER: "1", IAP_AUDIENCE },
     iapHttpChecks
   );
-  await withApp({ GOOGLE_CLIENT_ID }, googleSignInChecks);
   await withApp(
     { XAI_RATE_LIMIT_PER_MIN: "1", VOICE_RATE_LIMIT_PER_MIN: "2" },
     async (base) => {
@@ -469,7 +531,8 @@ try {
       );
     }
   );
-  await withXaiStub((url, calls) =>
+  const signInRun = withApp({ GOOGLE_CLIENT_ID }, googleSignInChecks);
+  const xaiRun = withXaiStub((url, calls) =>
     withApp(
       {
         XAI_API_KEY: "local-stub",
@@ -479,6 +542,7 @@ try {
       (base) => xaiChecks(base, calls)
     )
   );
+  await Promise.all([signInRun, xaiRun]);
 } finally {
   for (const child of running) child.kill();
   await rm(userDataRoot(USER), { recursive: true, force: true });
